@@ -183,7 +183,6 @@ const IS_MOBILE =
 
 const lowMemory = IS_MOBILE && (navigator.deviceMemory || 8) <= 4;
 let readingResolution = false;
-let movingToBook = false;
 function getPixelRatio() {
   const ratio = window.devicePixelRatio || 1;
   if (!IS_MOBILE) return Math.min(Math.max(ratio, 1.5), 2);
@@ -1640,13 +1639,11 @@ function updateIndexVisibility(index) {
 }
 
 function updateMenus(index) {
-  if (index !== -1) movingToBook = false;
-  // Keep the same drawing buffer throughout a reader flight, even on the
-  // return path. Only release reading resolution after leaving the book.
-  readingResolution = IS_MOBILE && (currentView >= 2 || movingToBook);
-  const ratio = getPixelRatio();
-  if (renderer.getPixelRatio() !== ratio) {
-    renderer.setPixelRatio(ratio);
+  const highRes = IS_MOBILE && (currentView === 2 || currentView === 3);
+  if (highRes !== readingResolution) {
+    readingResolution = highRes;
+    const ratio = getPixelRatio();
+    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
     invalidate();
   }
   document.body.classList.toggle('reader-open', index === 3);
@@ -1933,21 +1930,8 @@ function beginViewFlight(index) {
 
   if (!v) return;
 
-  movingToBook = index >= 2 || currentView >= 2;
-  // Consume residual OrbitControls drag without moving the departure pose.
-  if (currentView === LOOK_VIEW && controls.enableDamping) {
-    const position = camera.position.clone();
-    const target = controls.target.clone();
-    const orientation = camera.quaternion.clone();
-    controls.enableDamping = false;
-    controls.update();
-    controls.enableDamping = true;
-    camera.position.copy(position);
-    camera.quaternion.copy(orientation);
-    controls.target.copy(target);
-  }
-  controls.enableRotate = false;
   currentView = index;
+
   updateMenus(-1);
 
   flight = {
@@ -3054,7 +3038,6 @@ function applyLookLimits() {
   controls.maxPolarAngle = start.phi + up;
 }
 
-let shadowElapsed = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.075);
   if (document.hidden) return;
@@ -3064,23 +3047,15 @@ renderer.setAnimationLoop(() => {
   if (flight || mixer) invalidate();
   if (mixer) {
     mixer.update(dt);
-    shadowElapsed += dt;
-    // Explicit book/scene shadow requests still pass through immediately.
-    if (!movingToBook || shadowElapsed >= 1 / 20) {
-      renderer.shadowMap.needsUpdate = true;
-      shadowElapsed = 0;
-    }
+    renderer.shadowMap.needsUpdate = true;
   }
 
   if (book) {
     book.update(dt);
   }
 
-  const wasMoving = movingToBook;
   updateFlight(dt);
-  if (flight?.cinematic) camera.lookAt(controls.target);
-  else controls.update();
-  if (wasMoving && !movingToBook && mixer) renderer.shadowMap.needsUpdate = true;
+  controls.update();
 
   // Changes from OrbitControls, texture downloads, turns and resize mark a frame dirty.
   if (!dirty) return;
@@ -3163,8 +3138,6 @@ function flyTo(index) {
   flight.cinematic = {
     duration,
     fromDirection,
-    toDirection: new THREE.Vector3(),
-    frameTime: 0,
     initialDistance,
     fromUp: camera.up.clone().normalize(),
     toUp: (index === 3 ? UP_BOOK : UP_NORMAL).clone(),
@@ -3191,23 +3164,16 @@ function updateFlight(dt) {
     CINEMATIC_SCROLL.maxFrameDelta
   );
 
-  // Filter isolated slow frames while following sustained refresh-rate changes.
-  let step = safeDt;
-  if (movingToBook && safeDt > 0) {
-    if (!motion.frameTime) motion.frameTime = Math.min(safeDt, 1 / 60);
-    motion.frameTime += (safeDt - motion.frameTime) * 0.32;
-    step = motion.frameTime;
-  }
-  active.t = Math.min(active.t + step / motion.duration, 1);
+  active.t = Math.min(active.t + safeDt / motion.duration, 1);
   const eased = cinematicEase(active.t);
 
   // The third view has a very short camera-to-target distance. Interpolating
   // a raw target position used to make its look angle change too abruptly.
   // Interpolate the LOOK DIRECTION separately using quaternion rotation.
   // Keep each original endpoint, including automatically calculated book poses.
-  const toDirection = motion.toDirection.subVectors(active.toTarget, active.toPos);
-  if (toDirection.lengthSq() > 1e-16) toDirection.normalize();
-  else toDirection.copy(motion.fromDirection);
+  const toDirection = cinematicLookDirection(
+    active.toPos, active.toTarget, motion.fromDirection
+  );
 
   motion.rotation.setFromUnitVectors(motion.fromDirection, toDirection);
   motion.partialRotation.slerpQuaternions(
