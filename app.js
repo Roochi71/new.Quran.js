@@ -186,8 +186,6 @@ let readingResolution = false;
 let movingToBook = false;
 function getPixelRatio() {
   const ratio = window.devicePixelRatio || 1;
-  // Limit fill rate only while approaching or leaving the reader.
-  if (movingToBook) return Math.min(ratio, lowMemory ? 1 : IS_MOBILE ? 1.35 : 1.25);
   if (!IS_MOBILE) return Math.min(Math.max(ratio, 1.5), 2);
   if (readingResolution) {
     const pixels = Math.max(1,window.innerWidth * window.innerHeight);
@@ -1643,7 +1641,9 @@ function updateIndexVisibility(index) {
 
 function updateMenus(index) {
   if (index !== -1) movingToBook = false;
-  readingResolution = IS_MOBILE && (currentView === 2 || currentView === 3);
+  // Keep the same drawing buffer throughout a reader flight, even on the
+  // return path. Only release reading resolution after leaving the book.
+  readingResolution = IS_MOBILE && (currentView >= 2 || movingToBook);
   const ratio = getPixelRatio();
   if (renderer.getPixelRatio() !== ratio) {
     renderer.setPixelRatio(ratio);
