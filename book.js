@@ -180,16 +180,20 @@ function loadFont() {
 // QURAN DATA
 // ==========================================
 
+// Time out both headers and the body so a stalled page can fall back or retry.
+async function readPageJSON(url) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(url,{signal:controller.signal});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return await response.json();
+  } finally { clearTimeout(timeout); }
+}
+
 function fetchChapters() {
   if (!chaptersPromise) {
-    chaptersPromise = fetch(CHAPTERS_API)
-      .then(r => {
-        if (!r.ok) {
-          throw new Error('HTTP ' + r.status);
-        }
-
-        return r.json();
-      })
+    chaptersPromise = readPageJSON(CHAPTERS_API)
       .then(j => {
         const names = new Map();
 
@@ -211,14 +215,7 @@ function fetchChapters() {
 function fetchPageData(n) {
   if (n > TOTAL_PAGES) return Promise.resolve(null);
   if (!pageCache.has(n)) {
-    const promise = fetch(PAGE_API(n))
-      .then(r => {
-        if (!r.ok) {
-          throw new Error('HTTP ' + r.status);
-        }
-
-        return r.json();
-      })
+    const promise = readPageJSON(PAGE_API(n))
       .then(j => {
         const lines = new Map();
         const starts = new Map();
@@ -280,14 +277,7 @@ function fetchPageData(n) {
 function fetchFallback(n) {
   if (n > TOTAL_PAGES) return Promise.resolve(null);
   if (!fallbackCache.has(n)) {
-    const promise = fetch(FALLBACK_API(n))
-      .then(r => {
-        if (!r.ok) {
-          throw new Error('HTTP ' + r.status);
-        }
-
-        return r.json();
-      })
+    const promise = readPageJSON(FALLBACK_API(n))
       .then(j => j.data)
       .catch(() => {
         fallbackCache.delete(n);
@@ -946,6 +936,23 @@ export function createQuranBook({
   // ========================================
 
   const textures = new Map();
+  const recycled = [];
+  let queuedDirection = 0;
+  let waitingManual = -1;
+  function queueOne(forward) {
+    if (turn?.anim?.complete && pendingPage === null) {
+      queuedDirection = forward ? 1 : -1;
+      const anim = turn.anim;
+      if (anim.duration - anim.elapsed > 0.20) {
+        anim.from = turn.t;
+        anim.elapsed = 0;
+        anim.duration = 0.20;
+      }
+    }
+  }
+  function runManual(forward) {
+    if (beginTurn(forward)) animateTurn(true);
+  }
   let requestVersion = 0;
   let disposed = false;
   let preloadDirection = 1;
@@ -999,6 +1006,8 @@ export function createQuranBook({
 
   // Wait for both faces of the destination spread. A newer selection cancels this wait.
   function waitForSpread(target, action, manual=false) {
+    if (manual && waitingManual === target) return true;
+    waitingManual = -1;
     const id = ++requestVersion;
     const first = target*2+1;
     if (target !== spread) cleanTextures(target);
@@ -1009,7 +1018,9 @@ export function createQuranBook({
     }
     if (pair.every(t=>t.ready)) return false;
     pair.forEach((t,i)=>{if (!t.pending && !t.ready) paintTexture(i < 2 ? first+i : spread*2+i-1,t)});
+    if (manual) waitingManual = target;
     Promise.all(pair.map(t=>t.pending)).then(results=>{
+      if (id === requestVersion) waitingManual = -1;
       if (disposed || id !== requestVersion || !results.every(Boolean)) return;
       if (manual && !canInteract()) return;
       action();
@@ -1032,8 +1043,15 @@ export function createQuranBook({
       return textures.get(n);
     }
 
-    const canvas =
-      document.createElement('canvas');
+    // Reuse the two faces released by the completed spread. Never bind a
+    // recycled face to a visible page until its new paint has succeeded.
+    const spare = recycled.pop();
+    if (spare) {
+      textures.set(n, spare);
+      paintTexture(n, spare);
+      return spare;
+    }
+    const canvas = document.createElement('canvas');
 
     const ratio = pageH / pageW;
 
@@ -1705,17 +1723,17 @@ export function createQuranBook({
 
     for (const [n, tex] of textures) {
       if (!keep.has(n)) {
-        tex.dispose();
-
-        // Invalidate late page requests before releasing the bitmap.
-        if (tex.image) {
-          tex.image.__drawId = -1;
-          tex.image.width = 1;
-          tex.image.height = 1;
-        }
-
         warmQueue.delete(n);
         textures.delete(n);
+        // Draw IDs must increase even when reversing to the same page.
+        tex.image.__drawId = (tex.image.__drawId || 0) + 1;
+        tex.pending = null;
+        tex.ready = false;
+        if (recycled.length < 2) recycled.push(tex);
+        else {
+          tex.dispose();
+          tex.image.width = tex.image.height = 1;
+        }
       }
     }
 
@@ -1845,7 +1863,8 @@ export function createQuranBook({
   // ========================================
 
   function setLeaf(t) {
-    renderer.shadowMap.needsUpdate = true;
+    // The mosque is static. Rebuild mobile shadows once on settling.
+    if (!IS_MOBILE) renderer.shadowMap.needsUpdate = true;
     invalidate();
     if (!turn) return;
 
@@ -2236,14 +2255,10 @@ export function createQuranBook({
   }
 
   function onDown(e) {
-    if (!canInteract()) return;
-    if (
-      turn ||
-      drag ||
-      e.target !== dom
-    ) {
-      return;
-    }
+    if (!canInteract() || e.target !== dom || e.isPrimary === false) return;
+    // Recover if the browser lost the previous release outside the canvas.
+    if (drag && drag.id === e.pointerId) onCancel(e);
+    if (drag || (turn && !turn.anim)) return;
 
     if (
       e.pointerType === 'mouse' &&
@@ -2257,6 +2272,17 @@ export function createQuranBook({
     if (!hit) return;
 
     const forward = hit.forward;
+    // Keep book taps (including the first/last page) out of OrbitControls.
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (turn) {
+      queueOne(forward);
+      return;
+    }
+    if (waitingManual !== -1 && waitingManual !== spread + (forward ? 1 : -1)) {
+      ++requestVersion;
+      waitingManual = -1;
+    }
 
     if (
       forward &&
@@ -2273,10 +2299,6 @@ export function createQuranBook({
     }
 
     if (!beginTurn(forward)) return;
-
-    e.preventDefault();
-
-    e.stopImmediatePropagation();
 
     if (controls) {
       previousControlsState =
@@ -2434,6 +2456,20 @@ export function createQuranBook({
     animateTurn(false);
   }
 
+  function cancelGesture() {
+    queuedDirection = 0;
+    if (drag) onCancel({ pointerId: drag.id });
+    if (waitingManual !== -1) {
+      ++requestVersion;
+      waitingManual = -1;
+    }
+  }
+  function hiddenGesture() {
+    if (document.hidden) cancelGesture();
+  }
+  window.addEventListener('blur', cancelGesture);
+  document.addEventListener('visibilitychange', hiddenGesture);
+
   function onHover(e) {
     if (!canInteract()) return;
     if (drag || turn) return;
@@ -2476,35 +2512,16 @@ export function createQuranBook({
 
     if (isTypingTarget(e)) return;
 
-    if (drag || turn) return;
-
+    if (drag) return;
     const key = e.key.toLowerCase();
-
-    if (
-      key === 'n' ||
-      key === 'pagedown'
-    ) {
+    const forward = key === 'n' || key === 'pagedown';
+    if (forward || key === 'p' || key === 'pageup') {
       e.preventDefault();
-
-      if (beginTurn(true)) {
-        animateTurn(true);
-      }
-
+      if (turn) queueOne(forward);
+      else runManual(forward);
       return;
     }
-
-    if (
-      key === 'p' ||
-      key === 'pageup'
-    ) {
-      e.preventDefault();
-
-      if (beginTurn(false)) {
-        animateTurn(true);
-      }
-
-      return;
-    }
+    if (turn) return;
 
     if (key === 'home') {
       e.preventDefault();
@@ -2674,7 +2691,9 @@ export function createQuranBook({
         }
 
         turn = null;
-
+        const nextDirection = queuedDirection;
+        queuedDirection = 0;
+        if (nextDirection && pendingPage === null) preloadDirection = nextDirection;
         setIdle();
 
         if (pendingPage !== null) {
@@ -2683,12 +2702,16 @@ export function createQuranBook({
           pendingPage = null;
 
           if (showPage(page)) onPageShown(page);
+        } else if (nextDirection && canInteract()) {
+          runManual(nextDirection > 0);
         }
       }
     },
 
     dispose() {
       disposed = true;
+      window.removeEventListener('blur', cancelGesture);
+      document.removeEventListener('visibilitychange', hiddenGesture);
       warmQueue.clear();
       ++requestVersion;
       window.removeEventListener(
@@ -2766,7 +2789,7 @@ export function createQuranBook({
         backMat
       ].forEach(m => m.dispose());
 
-      for (const tex of textures.values()) {
+      for (const tex of [...textures.values(), ...recycled]) {
         if (tex.image) {
           tex.image.__drawId = -1;
           tex.image.width = tex.image.height = 1;
@@ -2774,6 +2797,7 @@ export function createQuranBook({
         tex.dispose();
       }
 
+      recycled.length = 0;
       textures.clear();
 
       originalGeometry.clear();
