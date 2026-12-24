@@ -9,7 +9,7 @@ import {
   createQuranBook,
   findQuranMesh,
   SETTINGS
-} from './book.js?v=mobile4';
+} from './book.js?v=turn5';
 
 // ==========================================
 // SETTINGS
