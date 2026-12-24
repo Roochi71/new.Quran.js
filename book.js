@@ -1069,10 +1069,11 @@ export function createQuranBook({
     const texture =
       new THREE.CanvasTexture(canvas);
 
-    texture.colorSpace =
-      THREE.SRGBColorSpace;
+    // Filter the printed page in canvas space, then decode once per pixel.
+    // Linear-light mipmaps otherwise thin black strokes at small scales.
+    texture.colorSpace = THREE.NoColorSpace;
 
-    texture.anisotropy = Math.min(maxAniso, IS_MOBILE ? 4 : 8);
+    texture.anisotropy = Math.min(maxAniso, IS_MOBILE ? 2 : 8);
 
     texture.minFilter =
       THREE.LinearMipmapLinearFilter;
@@ -1521,6 +1522,44 @@ export function createQuranBook({
       side: THREE.BackSide,
       toneMapped: false
     });
+
+  // Applies to fixed and turning paper only. Keep trilinear filtering and
+  // anisotropy to avoid flicker on diacritics at oblique viewing angles.
+  for (const material of [leftMat, rightMat, frontMat, backMat]) {
+    if (IS_MOBILE) {
+      // Canvas pixels are already encoded for the sRGB screen. Skip a decode +
+      // encode round trip on each fragment. Blend adjacent mip levels smoothly.
+      material.customProgramCacheKey = () => 'mobile-paper4';
+      material.onBeforeCompile = shader => {
+        shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
+          #ifdef USE_MAP
+            vec4 paper = texture2D(map, vMapUv, -0.55);
+            float dark = 1.0 - smoothstep(0.64,0.96,paper.r);
+            paper.rgb *= 1.0 - 0.09 * dark;
+            diffuseColor *= paper;
+          #endif
+        `).replace('#include <colorspace_fragment>', '');
+      };
+      continue;
+    }
+    material.customProgramCacheKey = () => 'printed-page-r160-v3';
+    material.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>', `
+          #ifdef USE_MAP
+            vec4 ink = texture2D(map, vMapUv, -0.32);
+            ink.rgb = mix(pow((ink.rgb + 0.055) / 1.055, vec3(2.4)),
+              ink.rgb / 12.92, step(ink.rgb, vec3(0.04045)));
+            diffuseColor *= ink;
+          #endif
+        `
+      );
+    };
+  }
+  // Fill the depth buffer with the cheap opaque paper before shading
+  // the parts of the mosque hidden beneath the spread.
+  group.renderOrder = -2;
+  leftPage.renderOrder = rightPage.renderOrder = -1;
 
   const frontLeaf = new THREE.Mesh(
     frontGeo, frontMat
