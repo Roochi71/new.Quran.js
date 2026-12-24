@@ -9,7 +9,7 @@ import {
   createQuranBook,
   findQuranMesh,
   SETTINGS
-} from './book.js';
+} from './book.js?v=mobile4';
 
 // ==========================================
 // SETTINGS
@@ -183,13 +183,15 @@ const IS_MOBILE =
 
 const lowMemory = IS_MOBILE && (navigator.deviceMemory || 8) <= 4;
 let readingResolution = false;
+let movingToBook = false;
 function getPixelRatio() {
   const ratio = window.devicePixelRatio || 1;
   if (!IS_MOBILE) return Math.min(Math.max(ratio, 1.5), 2);
   if (readingResolution) {
     const pixels = Math.max(1,window.innerWidth * window.innerHeight);
-    const budget = lowMemory ? 1500000 : 3000000;
-    return Math.min(ratio, lowMemory ? 1.85 : 2.5,
+    // Keep integer device scale on high-density phones whenever the budget permits.
+    const budget = lowMemory ? 1500000 : 3600000;
+    return Math.min(ratio, lowMemory ? 2 : 3,
       Math.max(lowMemory ? 1.25 : 1.6, Math.sqrt(budget / pixels)));
   }
   return Math.min(ratio, lowMemory ? 1.25 : 1.6);
@@ -1639,11 +1641,13 @@ function updateIndexVisibility(index) {
 }
 
 function updateMenus(index) {
-  const highRes = IS_MOBILE && (currentView === 2 || currentView === 3);
-  if (highRes !== readingResolution) {
-    readingResolution = highRes;
-    const ratio = getPixelRatio();
-    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
+  if (index !== -1) movingToBook = false;
+  // Keep the same drawing buffer throughout a reader flight, even on the
+  // return path. Only release reading resolution after leaving the book.
+  readingResolution = IS_MOBILE && (currentView >= 2 || movingToBook);
+  const ratio = getPixelRatio();
+  if (renderer.getPixelRatio() !== ratio) {
+    renderer.setPixelRatio(ratio);
     invalidate();
   }
   document.body.classList.toggle('reader-open', index === 3);
@@ -1721,9 +1725,11 @@ document.addEventListener('click', e => {
 
 const renderer = new THREE.WebGLRenderer({
   canvas,
-  antialias: true,
+  antialias: !IS_MOBILE,
   powerPreference: 'high-performance',
-  logarithmicDepthBuffer: true
+  // Normalized mosque is only 2 units wide. Standard depth permits early
+  // depth rejection for the opaque architecture behind the pages.
+  logarithmicDepthBuffer: false
 });
 
 renderer.setPixelRatio(getPixelRatio());
@@ -1851,6 +1857,12 @@ pageZoomStyle.textContent = `
 #quran-zoom-right { right:145px; }
 @media(max-width:600px){ #quran-zoom-left{left:8px;} #quran-zoom-right{right:85px;} .quran-page-zoom{padding:8px;font-size:11px;} }
 `;
+if (IS_MOBILE) pageZoomStyle.textContent += `
+  #qp-side *,#qp-highlighter,#qp-subtitle,#quran-index-button,#quran-language-button {
+    -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+  }
+  #quran-zoom-left,#quran-zoom-right {touch-action:manipulation}
+`;
 document.head.appendChild(pageZoomStyle);
 const pageZoomButtons = ['left','right'].map(side => {
   const button = document.createElement('button');
@@ -1863,7 +1875,7 @@ const pageZoomButtons = ['left','right'].map(side => {
     if (currentView !== 3) return;
     if (!scene.getObjectByName('Interactive_Quran')) return;
     pageZoomSide = pageZoomSide === side ? null : side;
-    updateQuranCamera();
+    if (!IS_MOBILE) updateQuranCamera();
     const pose = getPageZoomPose();
     flight = { t:0, fromPos:camera.position.clone(), fromTarget:controls.target.clone(), toPos:pose.pos, toTarget:pose.target };
     updatePageZoomButtons(3);
@@ -1930,11 +1942,26 @@ function beginViewFlight(index) {
 
   if (!v) return;
 
+  const closePath = currentView >= 2 && index >= 2;
+  movingToBook = index >= 2 || currentView >= 2;
+  // Consume residual OrbitControls drag without moving the departure pose.
+  if (currentView === LOOK_VIEW && controls.enableDamping) {
+    const position = camera.position.clone();
+    const target = controls.target.clone();
+    const orientation = camera.quaternion.clone();
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
+    camera.position.copy(position);
+    camera.quaternion.copy(orientation);
+    controls.target.copy(target);
+  }
+  controls.enableRotate = false;
   currentView = index;
-
   updateMenus(-1);
 
   flight = {
+    closePath,
     t: 0,
 
     fromPos:
@@ -1954,12 +1981,16 @@ function beginViewFlight(index) {
 function updateZoomFlight(dt) {
   if (!flight) return;
 
-  flight.t = Math.min(
-    flight.t + Math.min(dt, 0.048) / FLY_DURATION,
-    1
-  );
-
-  const e = cinematicEase(flight.t);
+  const phoneZoom = IS_MOBILE && currentView === 3;
+  if (phoneZoom) {
+    // Filter short scheduling stalls and avoid extending a zoom at 15-20 Hz.
+    const elapsed = Math.min(dt, 0.067);
+    flight.interval = (flight.interval ?? Math.min(elapsed, 1/60)) * .55 + elapsed * .45;
+    flight.t = Math.min(1, flight.t + flight.interval / 0.76);
+  } else {
+    flight.t = Math.min(1, flight.t + Math.min(dt, 0.048) / FLY_DURATION);
+  }
+  const e = phoneZoom ? flight.t * flight.t * (3 - 2 * flight.t) : cinematicEase(flight.t);
 
   camera.position.lerpVectors(
     flight.fromPos,
@@ -2529,6 +2560,7 @@ function onLoaded(gltf) {
     mixer = null;
   }
 
+  mobileBook = null;
   const model = gltf.scene;
 
   enhanceModel(model);
@@ -2588,6 +2620,7 @@ function onLoaded(gltf) {
     });
 
     scene.updateMatrixWorld(true);
+    if (IS_MOBILE) mobileBook = scene.getObjectByName('Interactive_Quran');
 
     updateQuranCamera();
 
@@ -2732,12 +2765,12 @@ function resizeReader() {
     invalidate();
     updateZoomClass();
 
-    renderer.setPixelRatio(getPixelRatio());
-
-    renderer.setSize(
-      window.innerWidth,
-      window.innerHeight
-    );
+    const dpi = getPixelRatio();
+    if (!IS_MOBILE || renderer.getPixelRatio() !== dpi) renderer.setPixelRatio(dpi);
+    if (!IS_MOBILE || canvas.width !== Math.floor(innerWidth*dpi) ||
+        canvas.height !== Math.floor(innerHeight*dpi)) {
+      renderer.setSize(window.innerWidth,window.innerHeight);
+    }
 
     updateQuranCamera();
 
@@ -3038,6 +3071,60 @@ function applyLookLimits() {
   controls.maxPolarAngle = start.phi + up;
 }
 
+// The close camera path lies above the book, with the mosque behind it.
+// Render the surroundings at lower cost, then draw all paper at full reading
+// resolution. The normal scene is used for distant views and shadow updates.
+let mobileBook = null;
+let backdropTexture = null;
+const origin = new THREE.Vector2();
+const savedViewport = new THREE.Vector4();
+let backdrop = null;
+function renderMobileReader() {
+  const dpr = renderer.getPixelRatio();
+  const scale = Math.min(1 / dpr, Math.sqrt(350000 / (canvas.width * canvas.height)));
+  const w = Math.max(1, Math.floor(canvas.width * scale));
+  const h = Math.max(1, Math.floor(canvas.height * scale));
+  if (!backdropTexture || backdropTexture.image.width !== w || backdropTexture.image.height !== h) {
+    backdropTexture?.dispose();
+    backdropTexture = new THREE.FramebufferTexture(w,h);
+    backdropTexture.magFilter = backdropTexture.minFilter = THREE.LinearFilter;
+    if (!backdrop) {
+      backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
+        uniforms: { image: { value: null } },
+        depthWrite:false, toneMapped:false,
+        vertexShader: 'varying vec2 v; void main(){v=uv;gl_Position=vec4(position.xy,1.,1.);}',
+        fragmentShader: 'uniform sampler2D image; varying vec2 v; void main(){gl_FragColor=texture2D(image,v);}'
+      }));
+      backdrop.frustumCulled = false;
+      backdrop.renderOrder = 100;
+      backdrop.visible = false;
+      scene.add(backdrop);
+    }
+    backdrop.material.uniforms.image.value = backdropTexture;
+  }
+  const background = scene.background;
+  renderer.getViewport(savedViewport);
+  try {
+    mobileBook.visible = false;
+    renderer.setViewport(0,0,(w+.01)/dpr,(h+.01)/dpr);
+    renderer.render(scene,camera);
+    renderer.copyFramebufferToTexture(origin,backdropTexture);
+    renderer.setViewport(savedViewport);
+    scene.background = null;
+    currentModel.visible = false;
+    mobileBook.visible = true;
+    backdrop.visible = true;
+    renderer.render(scene,camera);
+  } finally {
+    mobileBook.visible = true;
+    currentModel.visible = true;
+    backdrop.visible = false;
+    scene.background = background;
+    renderer.setViewport(savedViewport);
+  }
+}
+
+let shadowElapsed = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.075);
   if (document.hidden) return;
@@ -3047,24 +3134,34 @@ renderer.setAnimationLoop(() => {
   if (flight || mixer) invalidate();
   if (mixer) {
     mixer.update(dt);
-    renderer.shadowMap.needsUpdate = true;
+    shadowElapsed += dt;
+    // Explicit book/scene shadow requests still pass through immediately.
+    if (!movingToBook || shadowElapsed >= 1 / 20) {
+      renderer.shadowMap.needsUpdate = true;
+      shadowElapsed = 0;
+    }
   }
 
   if (book) {
     book.update(dt);
   }
 
+  const wasMoving = movingToBook;
   updateFlight(dt);
-  controls.update();
+  if (flight?.cinematic || (IS_MOBILE && flight && currentView === 3)) camera.lookAt(controls.target);
+  else controls.update();
+  if (wasMoving && !movingToBook && mixer) renderer.shadowMap.needsUpdate = true;
 
   // Changes from OrbitControls, texture downloads, turns and resize mark a frame dirty.
   if (!dirty) return;
   dirty = false;
 
-  renderer.render(
-    scene,
-    camera
-  );
+  if (IS_MOBILE && flight && (flight.closePath || (!flight.cinematic && currentView === 3))
+      && !mixer && !renderer.shadowMap.needsUpdate && mobileBook?.visible && currentModel?.visible) {
+    renderMobileReader();
+  } else {
+    renderer.render(scene, camera);
+  }
   if (viewerIntro && currentModel && currentModel.parent === scene) {
     viewerIntro.firstFrame();
     viewerIntro = null;
@@ -3138,6 +3235,8 @@ function flyTo(index) {
   flight.cinematic = {
     duration,
     fromDirection,
+    toDirection: new THREE.Vector3(),
+    frameTime: 0,
     initialDistance,
     fromUp: camera.up.clone().normalize(),
     toUp: (index === 3 ? UP_BOOK : UP_NORMAL).clone(),
@@ -3164,16 +3263,23 @@ function updateFlight(dt) {
     CINEMATIC_SCROLL.maxFrameDelta
   );
 
-  active.t = Math.min(active.t + safeDt / motion.duration, 1);
+  // Filter isolated slow frames while following sustained refresh-rate changes.
+  let step = safeDt;
+  if (movingToBook && safeDt > 0) {
+    if (!motion.frameTime) motion.frameTime = Math.min(safeDt, 1 / 60);
+    motion.frameTime += (safeDt - motion.frameTime) * 0.32;
+    step = motion.frameTime;
+  }
+  active.t = Math.min(active.t + step / motion.duration, 1);
   const eased = cinematicEase(active.t);
 
   // The third view has a very short camera-to-target distance. Interpolating
   // a raw target position used to make its look angle change too abruptly.
   // Interpolate the LOOK DIRECTION separately using quaternion rotation.
   // Keep each original endpoint, including automatically calculated book poses.
-  const toDirection = cinematicLookDirection(
-    active.toPos, active.toTarget, motion.fromDirection
-  );
+  const toDirection = motion.toDirection.subVectors(active.toTarget, active.toPos);
+  if (toDirection.lengthSq() > 1e-16) toDirection.normalize();
+  else toDirection.copy(motion.fromDirection);
 
   motion.rotation.setFromUnitVectors(motion.fromDirection, toDirection);
   motion.partialRotation.slerpQuaternions(
