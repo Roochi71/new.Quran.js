@@ -2142,30 +2142,6 @@ function responsivePose(box,side,root = null) {
     right.crossVectors(new THREE.Vector3(0,0,1),back).normalize();
     up.crossVectors(back,right).normalize();
   }
-  // Refit the spread after applying the selected page normal on a sideways phone.
-  if (IS_MOBILE && landscape && h <= 540 && side) {
-    const spread = box.getSize(new THREE.Vector3());
-    const middle = box.getCenter(new THREE.Vector3());
-    // Retain the selected page as the focal point where space permits.
-    const focus = center.clone().sub(middle);
-    const corners = [];
-    distance = camera.near * 2;
-    for (const x of [-.5,.5]) for (const y of [-.5,.5]) for (const z of [-.5,.5]) {
-      const p = new THREE.Vector3(spread.x*x,spread.y*y,spread.z*z);
-      const depth = p.dot(back);
-      corners.push({depth,x:p.dot(right)-dx*depth});
-      distance = Math.max(distance,depth+1.1*camera.near,
-        depth+Math.abs(p.dot(right)-dx*depth)/halfW,
-        depth+Math.abs(p.dot(up)-dy*depth)/halfH);
-    }
-    let minShift = -Infinity, maxShift = Infinity;
-    for (const {depth,x} of corners) {
-      const room = (distance-depth)*halfW;
-      minShift = Math.max(minShift,x-room);
-      maxShift = Math.min(maxShift,x+room);
-    }
-    center.copy(middle).addScaledVector(right,THREE.MathUtils.clamp(focus.dot(right),minShift,maxShift));
-  }
   const target = center.addScaledVector(right,dx*distance).addScaledVector(up,dy*distance);
   return {pos:target.clone().addScaledVector(back,distance),target};
 }
