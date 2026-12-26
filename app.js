@@ -1887,6 +1887,32 @@ if (touchReader) pageZoomStyle.textContent += `
     width:min(720px,calc(100vw - var(--edge-l) - var(--edge-r)));
   }
 }
+@media (orientation:landscape) {
+  html body.reader-open.qp-zoomed #qp-side,
+  html body.reader-open.qp-zoomed #qp-side.visible {
+    left:var(--edge-l);right:var(--edge-r);width:auto;transform:none;
+    grid-template-columns:46px 92px 1fr 92px 84px;gap:6px;
+    pointer-events:none;
+  }
+  html body.reader-open.qp-zoomed #qp-side.visible > * {pointer-events:auto}
+  html body.reader-open.qp-zoomed #qp-speeds {grid-column:4}
+  html body.reader-open.qp-zoomed #qp-subtitle {
+    bottom:var(--edge-b);width:calc(100vw - 384px - var(--edge-l) - var(--edge-r));
+  }
+}
+@media (orientation:landscape) and (max-width:760px) and (min-height:232px) {
+  html body.reader-open.qp-zoomed #qp-side,
+  html body.reader-open.qp-zoomed #qp-side.visible {
+    grid-template-columns:90px 1fr 90px;justify-items:center;gap:4px;
+  }
+  html body.reader-open.qp-zoomed #qp-speeds {grid-column:3;grid-row:1}
+  html body.reader-open.qp-zoomed #qp-volume {grid-column:1;grid-row:2}
+  html body.reader-open.qp-zoomed #qp-subtitle-btn {grid-column:3;grid-row:2}
+  html body.reader-open.qp-zoomed #qp-subtitle {
+    width:calc(100vw - 200px - var(--edge-l) - var(--edge-r));
+  }
+}
+
 `;
 document.head.appendChild(pageZoomStyle);
 const pageZoomButtons = ['left','right'].map(side => {
@@ -2134,9 +2160,9 @@ function responsivePose(box,side,root = null) {
   document.body.appendChild(probe);
   const css = getComputedStyle(probe);
   const edge = name => parseFloat(css[name]) || 8;
-  const area = readerBounds(w,h,landscape,side,isSubtitleOn() ? edge('height') : 0,{
-    left:edge('paddingLeft'),right:edge('paddingRight'),top:edge('paddingTop'),bottom:edge('paddingBottom')
-  });
+  const inset = {left:edge('paddingLeft'),right:edge('paddingRight'),top:edge('paddingTop'),bottom:edge('paddingBottom')};
+  const caption = isSubtitleOn() ? edge('height') : 0;
+  const area = readerBounds(w,h,landscape,side,caption,inset);
   probe.remove();
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
@@ -2174,7 +2200,12 @@ function responsivePose(box,side,root = null) {
     up.crossVectors(back,right).normalize();
   }
   if (landscape && touchReader && side && frame) {
-    // Match portrait's page orientation. Fit the actual paper in the shorter viewport.
+    // One flight to the final pose. Reserve the centre for the full selected sheet.
+    const rail = w<=760 && h>=232 ? Math.max(102,w*.2+6) : 192;
+    const freeW = Math.max(60,w-2*rail-inset.left-inset.right);
+    const freeH = Math.max(60,h-inset.top-inset.bottom-caption-8);
+    const zoomY = (inset.top-inset.bottom-caption)/(2*focal);
+    let fit = camera.near * 2;
     const mesh = frame.mesh;
     const vertices = mesh.geometry.attributes.position;
     const p = new THREE.Vector3();
@@ -2182,10 +2213,26 @@ function responsivePose(box,side,root = null) {
     for (let i=0; i<vertices.count; i++) {
       p.fromBufferAttribute(vertices,i).applyMatrix4(mesh.matrixWorld).sub(center);
       const depth = p.dot(back);
+      fit = Math.max(fit, depth + camera.near*1.1,
+        depth + Math.abs(p.dot(right)-dx*depth)*2*focal/freeW,
+        depth + Math.abs(p.dot(up)-zoomY*depth)*2*focal/freeH);
       distance = Math.max(distance, depth + camera.near*1.1,
         depth + Math.abs(p.dot(right)-dx*depth)/halfW,
         depth + Math.abs(p.dot(up)-dy*depth)/halfH);
     }
+    distance = Math.max(Math.max(fit,distance*0.81) * 0.95, fit * freeH / (freeH + 18));
+    // Pan toward the spine, leaving room for the controls at the outer edge.
+    distance = Math.max(distance * 0.97, fit * freeH / (freeH + 23));
+    let pan = w * 0.065;
+    for (let i=0; i<vertices.count; i++) {
+      p.fromBufferAttribute(vertices,i).applyMatrix4(mesh.matrixWorld).sub(center);
+      const depth = p.dot(back);
+      const allowance = (freeW/2 - 4) * (distance-depth)
+        + sign * focal * (p.dot(right)-dx*depth);
+      pan = Math.min(pan, allowance/distance);
+    }
+    center.addScaledVector(right, sign*Math.max(0,pan)*distance/focal);
+    center.addScaledVector(up,(zoomY-dy)*distance);
   }
   const target = center.addScaledVector(right,dx*distance).addScaledVector(up,dy*distance);
   return {pos:target.clone().addScaledVector(back,distance),target};
