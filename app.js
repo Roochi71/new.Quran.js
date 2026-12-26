@@ -1863,6 +1863,31 @@ if (IS_MOBILE) pageZoomStyle.textContent += `
   }
   #quran-zoom-left,#quran-zoom-right {touch-action:manipulation}
 `;
+const touchReader = IS_MOBILE || window.matchMedia('(any-pointer: coarse)').matches;
+if (touchReader) pageZoomStyle.textContent += `
+@media (orientation:landscape) {
+  html body.reader-open #quran-view-nav {
+    top:var(--edge-t);left:var(--edge-l);right:var(--edge-r);width:auto;
+    transform:none;flex-direction:row;justify-content:space-between;
+  }
+  html body.reader-open .quran-page-zoom:is(#quran-zoom-left,#quran-zoom-right) {
+    top:calc(var(--edge-t) + 52px);transform:none;width:min(155px,20vw);
+    min-height:44px;height:auto;font-size:13px;line-height:1.2;padding:5px 6px;
+  }
+  html body.reader-open #quran-zoom-left {left:var(--edge-l);right:auto}
+  html body.reader-open #quran-zoom-right {left:auto;right:var(--edge-r)}
+  html body.reader-open #qp-side,html body.reader-open #qp-side.visible {
+    top:auto;bottom:var(--edge-b);left:50%;right:auto;transform:translateX(-50%);
+    width:min(480px,calc(100vw - var(--edge-l) - var(--edge-r)));
+    display:grid;grid-template-columns:46px 1fr 1.2fr 1.1fr;gap:5px;align-items:center;
+  }
+  html body.reader-open #qp-speeds .qp-speed {height:46px}
+  html body.reader-open #qp-subtitle,html body.reader-open.qp-zoom-sub #qp-subtitle {
+    bottom:calc(var(--edge-b) + 54px);
+    width:min(720px,calc(100vw - var(--edge-l) - var(--edge-r)));
+  }
+}
+`;
 document.head.appendChild(pageZoomStyle);
 const pageZoomButtons = ['left','right'].map(side => {
   const button = document.createElement('button');
@@ -2064,6 +2089,12 @@ function compactReader() {
 }
 
 function readerBounds(w,h,landscape,zoom,caption,inset) {
+  if (landscape && touchReader) {
+    // The zoom buttons sit below the two arrows. The player stays below the page.
+    const edge = Math.min(155, w * .20) + 6;
+    return {left:inset.left+edge, right:w-inset.right-edge,
+      top:inset.top+(zoom ? 4 : 51), bottom:h-inset.bottom-61-caption};
+  }
   const rail = landscape ? 94 : 3;
   const top = inset.top + (landscape ? (zoom ? 4 : 51) : 103);
   const bottom = inset.bottom + (landscape ? 5 : 61) + caption;
@@ -2087,7 +2118,7 @@ function pageFrame(root,side) {
     const mid = a.clone().add(b).add(c).add(d).multiplyScalar(.25);
     const normal = b.sub(a).cross(c.sub(a)).normalize();
     if (normal.y < 0) normal.negate();
-    return {mid,normal};
+    return {mid,normal,mesh};
   });
   // Screen left is positive world X in the overhead Quran view.
   points.sort((a,b)=>b.mid.x-a.mid.x);
@@ -2141,6 +2172,20 @@ function responsivePose(box,side,root = null) {
     back.copy(frame.normal);
     right.crossVectors(new THREE.Vector3(0,0,1),back).normalize();
     up.crossVectors(back,right).normalize();
+  }
+  if (landscape && touchReader && side && frame) {
+    // Match portrait's page orientation. Fit the actual paper in the shorter viewport.
+    const mesh = frame.mesh;
+    const vertices = mesh.geometry.attributes.position;
+    const p = new THREE.Vector3();
+    distance = camera.near * 2;
+    for (let i=0; i<vertices.count; i++) {
+      p.fromBufferAttribute(vertices,i).applyMatrix4(mesh.matrixWorld).sub(center);
+      const depth = p.dot(back);
+      distance = Math.max(distance, depth + camera.near*1.1,
+        depth + Math.abs(p.dot(right)-dx*depth)/halfW,
+        depth + Math.abs(p.dot(up)-dy*depth)/halfH);
+    }
   }
   const target = center.addScaledVector(right,dx*distance).addScaledVector(up,dy*distance);
   return {pos:target.clone().addScaledVector(back,distance),target};
