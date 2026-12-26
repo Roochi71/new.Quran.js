@@ -1853,6 +1853,37 @@ const pageZoomStyle = document.createElement('style');
 pageZoomStyle.textContent = `
 .quran-page-zoom { position:fixed; top:50%; transform:translateY(-50%); z-index:9999; display:none; padding:12px; color:#d4b777; background:rgba(18,43,34,.94); border:1px solid rgba(194,165,105,.7); border-radius:10px; cursor:pointer; font:13px Arial,sans-serif; }
 .quran-page-zoom.active,.quran-page-zoom:hover { background:#d4b777; color:#18301f; }
+@media (max-width:1024px) and (orientation:landscape), (any-pointer:coarse) and (orientation:landscape) {
+  body.reader-open #quran-view-nav {
+    top:var(--edge-t);left:var(--edge-l);right:var(--edge-r);width:auto;
+    transform:none;flex-direction:row;justify-content:space-between;
+  }
+  body.reader-open #quran-zoom-left, body.reader-open #quran-zoom-right {
+    top:50%;transform:translateY(-50%);width:clamp(82px,10vw,108px);
+    height:auto;min-height:46px;
+  }
+  body.reader-open #quran-zoom-right {left:auto;right:var(--edge-r)}
+  body.reader-open #qp-side,body.reader-open #qp-side.visible {
+    top:auto;bottom:var(--edge-b);left:var(--edge-l);right:var(--edge-r);
+    width:auto;transform:none;display:grid;align-items:center;gap:6px;
+    grid-template-columns:46px 86px 1fr 90px 84px;pointer-events:none;
+  }
+  body.reader-open #qp-side.visible > * {pointer-events:auto}
+  body.reader-open #qp-speeds {grid-column:4}
+  body.reader-open #qp-speeds .qp-speed {height:46px}
+  html body.reader-open #qp-subtitle {
+    width:min(720px,calc(100vw - 384px - var(--edge-l) - var(--edge-r)));
+  }
+}
+@media (orientation:landscape) and (max-width:680px) {
+  body.reader-open #qp-side,body.reader-open #qp-side.visible {
+    grid-template-columns:86px 1fr 86px;justify-items:center;gap:4px;
+  }
+  body.reader-open #qp-speeds {grid-column:3;grid-row:1}
+  body.reader-open #qp-volume {grid-column:1;grid-row:2}
+  body.reader-open #qp-subtitle-btn {grid-column:3;grid-row:2}
+  html body.reader-open #qp-subtitle {width:calc(100vw - 192px - var(--edge-l) - var(--edge-r))}
+}
 #quran-zoom-left { left:8%; }
 #quran-zoom-right { right:145px; }
 @media(max-width:600px){ #quran-zoom-left{left:8px;} #quran-zoom-right{right:85px;} .quran-page-zoom{padding:8px;font-size:11px;} }
@@ -1877,7 +1908,7 @@ const pageZoomButtons = ['left','right'].map(side => {
     pageZoomSide = pageZoomSide === side ? null : side;
     if (!IS_MOBILE) updateQuranCamera();
     const pose = getPageZoomPose();
-    flight = { t:0, fromPos:camera.position.clone(), fromTarget:controls.target.clone(), toPos:pose.pos, toTarget:pose.target };
+    flight = { t:0, approach:pose.approach, fromPos:camera.position.clone(), fromTarget:controls.target.clone(), toPos:pose.pos, toTarget:pose.target };
     updatePageZoomButtons(3);
   });
   document.body.appendChild(button);
@@ -1981,34 +2012,50 @@ function beginViewFlight(index) {
 function updateZoomFlight(dt) {
   if (!flight) return;
 
+  const approach = flight.approach;
   const phoneZoom = IS_MOBILE && currentView === 3;
   if (phoneZoom) {
     // Filter short scheduling stalls and avoid extending a zoom at 15-20 Hz.
     const elapsed = Math.min(dt, 0.067);
     flight.interval = (flight.interval ?? Math.min(elapsed, 1/60)) * .55 + elapsed * .45;
-    flight.t = Math.min(1, flight.t + flight.interval / 0.76);
+    flight.t = Math.min(1, flight.t + flight.interval / (approach ? 1.04 : 0.76));
   } else {
-    flight.t = Math.min(1, flight.t + Math.min(dt, 0.048) / FLY_DURATION);
+    flight.t = Math.min(1, flight.t + Math.min(dt, 0.048) / (approach ? 1.04 : FLY_DURATION));
   }
-  const e = phoneZoom ? flight.t * flight.t * (3 - 2 * flight.t) : cinematicEase(flight.t);
+  if (approach) {
+    const split = 0.56;
+    const push = flight.t >= split;
+    const t = push ? (flight.t - split) / (1 - split) : flight.t / split;
+    const k = t * t * (3 - 2 * t);
+    const start = push ? approach.pos : flight.fromPos;
+    const end = push ? flight.toPos : approach.pos;
+    const a = push ? approach.target : flight.fromTarget;
+    const b = push ? flight.toTarget : approach.target;
+    controls.target.lerpVectors(a,b,k);
+    camera.position.lerpVectors(start,end,k).sub(controls.target)
+      .setLength(THREE.MathUtils.lerp(start.distanceTo(a),end.distanceTo(b),k))
+      .add(controls.target);
+  } else {
+    const e = phoneZoom ? flight.t * flight.t * (3 - 2 * flight.t) : cinematicEase(flight.t);
 
-  camera.position.lerpVectors(
-    flight.fromPos,
-    flight.toPos,
-    e
-  );
+    camera.position.lerpVectors(
+      flight.fromPos,
+      flight.toPos,
+      e
+    );
 
-  controls.target.lerpVectors(
-    flight.fromTarget,
-    flight.toTarget,
-    e
-  );
+    controls.target.lerpVectors(
+      flight.fromTarget,
+      flight.toTarget,
+      e
+    );
 
-  // Keep the original zoom radius while moving between two page normals.
-  if (currentView === 3 && compactReader() && e < 1) {
-    const radius = THREE.MathUtils.lerp(flight.fromPos.distanceTo(flight.fromTarget),
-      flight.toPos.distanceTo(flight.toTarget),e);
-    camera.position.sub(controls.target).setLength(radius).add(controls.target);
+    // Keep the original zoom radius while moving between two page normals.
+    if (currentView === 3 && compactReader() && e < 1) {
+      const radius = THREE.MathUtils.lerp(flight.fromPos.distanceTo(flight.fromTarget),
+        flight.toPos.distanceTo(flight.toTarget),e);
+      camera.position.sub(controls.target).setLength(radius).add(controls.target);
+    }
   }
 
   if (flight.t >= 1) {
@@ -2087,7 +2134,7 @@ function pageFrame(root,side) {
     const mid = a.clone().add(b).add(c).add(d).multiplyScalar(.25);
     const normal = b.sub(a).cross(c.sub(a)).normalize();
     if (normal.y < 0) normal.negate();
-    return {mid,normal};
+    return {mid,normal,mesh};
   });
   // Screen left is positive world X in the overhead Quran view.
   points.sort((a,b)=>b.mid.x-a.mid.x);
@@ -2139,9 +2186,40 @@ function responsivePose(box,side,root = null) {
   if (frame) {
     center.copy(frame.mid);
     back.copy(frame.normal);
+    // Portrait only: view the selected sheet from across the spine.
+    if (h > w && side) {
+      const portraitAngle = THREE.MathUtils.degToRad(side === 'left' ? 17 : 12);
+
+      back.applyAxisAngle(new THREE.Vector3(0,0,1), sign * portraitAngle);
+    }
     right.crossVectors(new THREE.Vector3(0,0,1),back).normalize();
     up.crossVectors(back,right).normalize();
   }
+  if (side && h > w) {
+    // First align with the sheet, then push in along the same viewing axis.
+    const atDistance = d => {
+      const target = center.clone().addScaledVector(right,dx*d).addScaledVector(up,dy*d);
+      return {pos:target.clone().addScaledVector(back,d),target};
+    };
+    const approach = atDistance(distance);
+    let close = distance * 0.78;
+    if (frame) {
+      const sheet = frame.mesh;
+      const vertices = sheet.geometry.attributes.position;
+      const p = new THREE.Vector3();
+      const limitX = (w - Math.abs(2*dx*focal) - 12) / (2*focal);
+      const limitY = availableH / (2*focal);
+      for (let i = 0; i < vertices.count; i++) {
+        p.fromBufferAttribute(vertices,i).applyMatrix4(sheet.matrixWorld).sub(center);
+        const depth = p.dot(back);
+        close = Math.max(close,
+          depth + Math.abs(p.dot(right)-dx*depth)/Math.max(0.001,limitX),
+          depth + Math.abs(p.dot(up)-dy*depth)/limitY);
+      }
+    }
+    return {...atDistance(Math.min(distance,close) * 0.85), approach};
+  }
+  if (landscape && side) distance *= 0.76;
   const target = center.addScaledVector(right,dx*distance).addScaledVector(up,dy*distance);
   return {pos:target.clone().addScaledVector(back,distance),target};
 }
@@ -2788,6 +2866,7 @@ function resizeReader() {
     if (currentView === 3) {
       const pose = getPageZoomPose();
       if (flight) {
+        flight.approach = pose.approach;
         flight.toPos.copy(pose.pos);
         flight.toTarget.copy(pose.target);
       } else {
