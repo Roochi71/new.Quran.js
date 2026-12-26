@@ -2223,6 +2223,7 @@ function responsivePose(box,side,root = null) {
     distance = Math.max(Math.max(fit,distance*0.81) * 0.95, fit * freeH / (freeH + 18));
     // Pan toward the spine, leaving room for the controls at the outer edge.
     distance = Math.max(distance * 0.97, fit * freeH / (freeH + 23));
+    if (caption > 0) distance *= 0.94;
     let pan = w * 0.065;
     for (let i=0; i<vertices.count; i++) {
       p.fromBufferAttribute(vertices,i).applyMatrix4(mesh.matrixWorld).sub(center);
