@@ -124,3 +124,20 @@ noscript { display: block; position: fixed; inset: 40% 5% auto; color: white; te
   body #quran-index-panel {padding:6px}
   body #quran-index-list {max-height:max(64px,calc(var(--panel-h) - 148px))}
 }
+
+/* Mobile menu feedback */
+@media (max-width: 1024px), (any-pointer: coarse) {
+  .quran-language-option.q3-over {
+    background: rgba(212,183,119,.16);
+    color: #e4c88d;
+    transition: none;
+  }
+  .quran-index-row.q3-over {
+    background: rgba(212,183,119,.13);
+    transition: none;
+  }
+  .quran-index-verse.q3-over {
+    background: rgba(212,183,119,.15);
+    color: #d4b777;
+  }
+}
