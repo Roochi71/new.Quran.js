@@ -3556,35 +3556,3 @@ function updateFlight(dt) {
     if(!trigger.hidden)trigger.focus({preventScroll:true});
   });
 })();
-
-
-// Mobile menu feedback
-;(() => {
-  const mobile = matchMedia('(max-width: 1024px), (any-pointer: coarse)');
-  const items = '.quran-language-option, .quran-index-row, .quran-index-verse';
-  let current = null;
-
-  function mark(item) {
-    if (item === current) return;
-    current?.classList.remove('q3-over');
-    current = item;
-    current?.classList.add('q3-over');
-  }
-
-  function clear() { mark(null); }
-
-  function show(e) {
-    if (mobile.matches && e.isPrimary) mark(e.target.closest(items));
-  }
-
-  document.addEventListener('pointerover', show, true);
-  document.addEventListener('pointerdown', show, true);
-  document.addEventListener('pointerout', e => {
-    if (current && !current.contains(e.relatedTarget)) clear();
-  }, true);
-  document.addEventListener('pointerup', clear, true);
-  document.addEventListener('pointercancel', clear, true);
-  document.addEventListener('scroll', clear, true);
-  window.addEventListener('blur', clear);
-  mobile.addEventListener('change', clear);
-})();
